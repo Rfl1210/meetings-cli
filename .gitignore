@@ -1,0 +1,19 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets / local creds — should never end up in repo
+credentials.json
+token.json
+*.client_secret*.json
+
+# Local meeting summaries / outputs — not for public repo
+summaries/
+*.summary.md

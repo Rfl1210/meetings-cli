@@ -1,0 +1,24 @@
+[project]
+name = "meetings-cli"
+version = "0.1.0"
+description = "CLI to list/open Google Meet recordings across Meet API, Calendar, Drive"
+readme = "README.md"
+authors = [
+    { name = "Ricardo Fuentes", email = "ricardo.fuentes@producepay.com" }
+]
+requires-python = ">=3.13"
+dependencies = [
+    "google-api-python-client>=2.140.0",
+    "google-auth-oauthlib>=1.2.1",
+    "google-auth-httplib2>=0.2.0",
+    "click>=8.1.7",
+    "rich>=13.7.1",
+    "python-dateutil>=2.9.0",
+]
+
+[project.scripts]
+meetings-cli = "meetings_cli.cli:cli"
+
+[build-system]
+requires = ["uv_build>=0.8.4,<0.9.0"]
+build-backend = "uv_build"
