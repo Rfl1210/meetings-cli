@@ -17,3 +17,5 @@ token.json
 # Local meeting summaries / outputs — not for public repo
 summaries/
 *.summary.md
+*-live.md
+*-live.json

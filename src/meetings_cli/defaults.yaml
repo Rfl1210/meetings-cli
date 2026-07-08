@@ -1,0 +1,62 @@
+user:
+  name: default
+  display_name: Default User
+  email: default@example.com
+  team: ops
+
+roles:
+  primary: concept:role:ops
+  also: []
+
+automation_focus:
+  themes: []
+  tool_keywords: [sheet, manual, copy, paste, email, screenshot]
+  process_keywords: []
+
+insight_filters:
+  enable_briefing: true
+  enable_manual_handoff: true
+  enable_process_churn: true
+  enable_raci_conflict: false
+  enable_policy_conflict: false
+
+audit_state:
+  briefing: passed
+  manual_handoff: untested
+  process_churn: untested
+  raci_conflict: untested
+  policy_conflict: untested
+
+ux:
+  notification_surface: terminal
+  speaker_prompt: auto
+  briefing_density: full
+  rate_limit_per_meeting: 5
+  cooldown_seconds_per_entity: 600
+
+privacy:
+  pii_redaction: high
+  cloud_stt_allowed: false
+  cloud_llm_allowed: false
+  allowed_llm_providers: [ollama]
+  audit_log: true
+  consent_required: strict
+  organization_allowlist: [Anvyl, NetSuite, Salesforce, Smartsheets, Modern Treasury, Retool, TMS, CMS, LMS, Nanonets, bedrock]
+  organization_denylist: []
+
+cost:
+  cost_profile: cheap
+  insight_cadence_seconds: 180
+  max_tokens_per_cycle: 2048
+  cycle_wall_timeout_seconds: 15
+  provider_chain_override: auto
+  cpu_threads_whisper: 6
+  ram_soft_cap_gb: 4
+  ram_hard_cap_gb: 6
+  disk_audio_cap_mb: 500
+
+audio:
+  capture_device_id: null
+  capture_device_name: null
+
+boost_weights: {}

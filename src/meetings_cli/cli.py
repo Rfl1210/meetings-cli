@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import webbrowser
@@ -13,6 +14,7 @@ from rich.table import Table
 
 from . import analyze as analyze_mod
 from . import auth as auth_mod
+from . import profile as profile_mod
 from . import transcribe as transcribe_mod
 from .merge import merge
 from .models import Meeting
@@ -360,6 +362,324 @@ def _render_detail(m: Meeting):
         console.print(f"  transcripts:")
         for u in m.transcript_uris:
             console.print(f"    - {u}")
+
+
+@cli.group()
+def live():
+    """Real-time meeting intelligence (briefing + insights + digest)."""
+
+
+@live.command("list-devices")
+def live_list_devices():
+    """List audio capture devices visible to whisper-stream."""
+    from .config import WHISPER_MODEL
+    from .live.capture.blackhole import list_devices_sync
+    devs = list_devices_sync(WHISPER_MODEL)
+    if not devs:
+        err.print("[red]no devices found[/red]")
+        sys.exit(1)
+    t = Table()
+    t.add_column("id")
+    t.add_column("name")
+    for d in devs:
+        marker = "[green] ← BlackHole[/green]" if "blackhole" in d.name.lower() else ""
+        t.add_row(str(d.id), f"{d.name}{marker}")
+    console.print(t)
+
+
+@live.command("briefing-only")
+@click.argument("meeting_id")
+def live_briefing_only(meeting_id):
+    """Render the pre-meeting briefing card for MEETING_ID without starting capture."""
+    from .live import briefing as brief_mod
+    from .live import consent as consent_mod
+    creds = auth_mod.load_credentials(interactive=False)
+    time_min = parse_since("30d")
+    time_max = datetime.now(timezone.utc)
+    meetings = _collect(creds, time_min, time_max, True, True, True, only_with_recording=False)
+    match = next((m for m in meetings if m.id == meeting_id or m.meet_code == meeting_id), None)
+    if not match:
+        err.print(f"[red]not found:[/red] {meeting_id}")
+        sys.exit(1)
+    try:
+        prof = profile_mod.load_profile()
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+    attendees = [p.email for p in (match.participants or []) if p.email]
+    card = brief_mod.build_briefing(
+        match.title or meeting_id, attendees,
+        profile_keywords=prof.automation_focus.process_keywords,
+    )
+    console.print(brief_mod.render_panel(card, density=prof.ux.briefing_density))
+
+
+@live.command("start")
+@click.option("--meeting-id", default=None, help="optional Calendar/Meet id to pre-load briefing")
+@click.option("--title", default=None, help="meeting title (required if no --meeting-id)")
+@click.option("--device", type=int, default=None, help="override audio capture device id")
+@click.option("--summaries-dir", default=None, help="override output dir (default: ./summaries)")
+@click.option("--resume", default=None, help="resume session id")
+@click.option("--allow-no-meet-recording", is_flag=True, help="bypass Meet recording probe gate")
+def live_start(meeting_id, title, device, summaries_dir, resume, allow_no_meet_recording):
+    """Start a live meeting capture+insight session."""
+    import asyncio
+    from .live import consent as consent_mod
+    from .live.capture.blackhole import BlackHoleCapture
+    from .live.orchestrator import run_live
+
+    try:
+        prof = profile_mod.load_profile()
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+    try:
+        consent_mod.require_consent_or_die()
+    except consent_mod.ConsentError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(2)
+
+    device_id = device if device is not None else prof.audio.capture_device_id
+    if device_id is None:
+        err.print(
+            "[red]no capture device set[/red]. Run `meetings-cli live list-devices`, "
+            "then `meetings-cli profile edit` and set audio.capture_device_id."
+        )
+        sys.exit(1)
+
+    meeting_title = title
+    attendee_emails: list[str] = []
+    if meeting_id:
+        creds = auth_mod.load_credentials(interactive=False)
+        meetings = _collect(creds, parse_since("30d"), datetime.now(timezone.utc),
+                            True, True, True, only_with_recording=False)
+        match = next((m for m in meetings if m.id == meeting_id or m.meet_code == meeting_id), None)
+        if match:
+            meeting_title = meeting_title or match.title or meeting_id
+            attendee_emails = [p.email for p in (match.participants or []) if p.email]
+        else:
+            err.print(f"[yellow]meeting id {meeting_id} not found — running headless[/yellow]")
+
+    if not meeting_title:
+        err.print("[red]--title or --meeting-id required[/red]")
+        sys.exit(1)
+
+    if not consent_mod.per_session_confirm(meeting_title, allow_no_recording_probe=allow_no_meet_recording):
+        err.print("[red]consent refused — aborting[/red]")
+        sys.exit(3)
+
+    capture = BlackHoleCapture(device_id=device_id, threads=prof.cost.cpu_threads_whisper)
+    out_dir = Path(summaries_dir) if summaries_dir else Path.cwd() / "summaries"
+    asyncio.run(run_live(
+        prof, capture,
+        meeting_title=meeting_title,
+        attendee_emails=attendee_emails,
+        summaries_dir=out_dir,
+        session_id=resume,
+    ))
+
+
+@live.command("doctor")
+def live_doctor():
+    """Diagnose live-mode prerequisites (whisper-stream, BlackHole, profile, consent)."""
+    import shutil
+    import subprocess as sp
+    from .config import WHISPER_MODEL
+    ok = True
+
+    bin_path = shutil.which("whisper-stream")
+    if bin_path:
+        err.print(f"[green]✓[/green] whisper-stream at {bin_path}")
+    else:
+        err.print("[red]✗[/red] whisper-stream not on PATH — install whisper.cpp via `brew install whisper-cpp`")
+        ok = False
+
+    if WHISPER_MODEL.exists():
+        err.print(f"[green]✓[/green] whisper model at {WHISPER_MODEL}")
+    else:
+        err.print(f"[red]✗[/red] whisper model missing at {WHISPER_MODEL}")
+        ok = False
+
+    try:
+        from .live.capture.blackhole import list_devices_sync
+        devs = list_devices_sync(WHISPER_MODEL, timeout=6.0)
+        if devs:
+            err.print("[green]✓[/green] audio devices visible to SDL:")
+            for d in devs:
+                marker = "  BlackHole" if "blackhole" in d.name.lower() else ""
+                err.print(f"    #{d.id}: {d.name}{marker}")
+            if not any("blackhole" in d.name.lower() for d in devs):
+                err.print(
+                    "[yellow]![/yellow] BlackHole not detected. Install with:\n"
+                    "    brew install --cask blackhole-2ch\n"
+                    "  Then create Multi-Output Device in Audio MIDI Setup → "
+                    "Speakers + BlackHole 2ch."
+                )
+        else:
+            err.print("[red]✗[/red] no audio devices enumerated (SDL probe failed)")
+            ok = False
+    except FileNotFoundError:
+        err.print("[red]✗[/red] cannot run whisper-stream binary")
+        ok = False
+
+    try:
+        from . import profile as pmod
+        prof = pmod.load_profile()
+        err.print(f"[green]✓[/green] profile loads: user={prof.user.email}")
+        if prof.audio.capture_device_id is None:
+            err.print(
+                "[yellow]![/yellow] profile audio.capture_device_id unset. "
+                "Set via `meetings-cli profile edit` once BlackHole device id is known."
+            )
+        else:
+            err.print(f"[green]✓[/green] capture device id={prof.audio.capture_device_id} ({prof.audio.capture_device_name or '?'})")
+    except Exception as e:
+        err.print(f"[red]✗[/red] profile load failed: {e}")
+        ok = False
+
+    from .live import consent as consent_mod
+    if consent_mod.has_acknowledgment():
+        err.print("[green]✓[/green] consent token present")
+    else:
+        err.print("[yellow]![/yellow] consent missing — run `meetings-cli live consent --accept`")
+        ok = False
+
+    sys.exit(0 if ok else 1)
+
+
+@live.command("consent")
+@click.option("--accept", is_flag=True, help="write signed acknowledgment token")
+@click.option("--show", is_flag=True, help="print stored token")
+def live_consent(accept, show):
+    """Manage one-time consent token required to run live mode."""
+    from .live import consent as consent_mod
+    if show:
+        tok = consent_mod.read_acknowledgment()
+        if tok is None:
+            err.print("[yellow]no token found[/yellow]")
+            sys.exit(1)
+        click.echo(json.dumps(tok.__dict__, indent=2))
+        return
+    if accept:
+        path = consent_mod.write_acknowledgment()
+        err.print(f"[green]consent token written:[/green] {path}")
+        return
+    err.print("usage: meetings-cli live consent --accept | --show")
+    sys.exit(2)
+
+
+@cli.group()
+def profile():
+    """Manage live-mode profiles (privacy, cost, roles)."""
+
+
+@profile.command("init")
+@click.option("--name", default="default", help="profile name (also filename stem)")
+@click.option("--display-name", default="", help="display name shown in UI")
+@click.option("--email", default="", help="user email")
+@click.option("--team", default="ops", help="team identifier")
+def profile_init(name, display_name, email, team):
+    """Create a new profile YAML from defaults and symlink it."""
+    try:
+        path = profile_mod.init_default_profile(name, display_name, email, team)
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+    err.print(f"[green]created[/green] {path}")
+    err.print(f"[green]symlink[/green] {profile_mod.SYMLINK_PATH} → {path}")
+    click.echo(str(path))
+
+
+@profile.command("show")
+@click.option("--raw", is_flag=True, help="print raw YAML instead of table")
+def profile_show(raw):
+    """Print active profile."""
+    try:
+        path = profile_mod.resolve_profile_path()
+        prof = profile_mod.load_profile(path)
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+    err.print(f"[dim]profile:[/dim] {path}")
+    if raw:
+        click.echo(path.read_text())
+        return
+    _render_profile(prof)
+
+
+@profile.command("list")
+def profile_list():
+    """List all named profiles in ~/.config/meetings-cli/profiles/."""
+    names = profile_mod.list_profiles()
+    active = profile_mod.current_profile_name()
+    if not names:
+        err.print("[yellow]no profiles found[/yellow] — run `meetings-cli profile init`")
+        return
+    t = Table(show_header=True)
+    t.add_column("active")
+    t.add_column("name")
+    t.add_column("path")
+    for n in names:
+        marker = "→" if n == active else ""
+        t.add_row(marker, n, str(profile_mod._profile_path_for_name(n)))
+    console.print(t)
+
+
+@profile.command("switch")
+@click.argument("name")
+def profile_switch(name):
+    """Switch active profile (atomic symlink swap)."""
+    try:
+        target = profile_mod.switch_profile(name)
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+    err.print(f"[green]switched[/green] → {target}")
+
+
+@profile.command("edit")
+def profile_edit():
+    """Open active profile in $EDITOR."""
+    import subprocess
+    editor = os.environ.get("EDITOR", "nano")
+    try:
+        path = profile_mod.resolve_profile_path()
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+    subprocess.call([editor, str(path)])
+    try:
+        profile_mod.load_profile(path)
+        err.print(f"[green]profile valid[/green]")
+    except profile_mod.ProfileError as e:
+        err.print(f"[red]{e}[/red]")
+        sys.exit(1)
+
+
+def _render_profile(p: profile_mod.Profile):
+    t = Table(show_header=False, show_lines=False, box=None)
+    t.add_column("k", style="cyan")
+    t.add_column("v")
+    t.add_row("user", f"{p.user.display_name} <{p.user.email}>")
+    t.add_row("team", p.user.team)
+    t.add_row("primary role", p.roles.primary)
+    t.add_row("notif surface", p.ux.notification_surface)
+    t.add_row("speaker prompt", p.ux.speaker_prompt)
+    t.add_row("rate limit", f"{p.ux.rate_limit_per_meeting}/meeting, {p.ux.cooldown_seconds_per_entity}s cooldown")
+    t.add_row("cloud STT", "✓" if p.privacy.cloud_stt_allowed else "✗")
+    t.add_row("cloud LLM", "✓" if p.privacy.cloud_llm_allowed else "✗")
+    t.add_row("providers", ", ".join(p.privacy.allowed_llm_providers))
+    t.add_row("cost profile", p.cost.cost_profile)
+    t.add_row("cadence", f"{p.cost.insight_cadence_seconds}s")
+    t.add_row("audio device", p.audio.capture_device_name or "[dim]unset[/dim]")
+    t.add_row("insights enabled", ", ".join([
+        k for k, v in p.insight_filters.model_dump().items() if v
+    ]))
+    t.add_row("audit states", ", ".join([
+        f"{k}={v}" for k, v in p.audit_state.model_dump().items()
+    ]))
+    console.print(t)
 
 
 if __name__ == "__main__":

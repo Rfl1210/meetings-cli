@@ -17,6 +17,9 @@ WHISPER_BIN = "whisper-cli"
 
 VISION_FRAME_WIDTH = 1280
 
+LIVE_DIR = CACHE_DIR / "live"
+AUDIT_DIR = Path.home() / ".local" / "share" / "meetings-cli" / "audit"
+
 SCOPES = [
     "https://www.googleapis.com/auth/meetings.space.readonly",
     "https://www.googleapis.com/auth/calendar.readonly",
